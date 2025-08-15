@@ -308,8 +308,84 @@ if menu == "Thông tin cá nhân":
         df = pd.DataFrame.from_dict(data, orient="index", columns=["Giá trị"])
         st.table(df)
 
+        if "editing" not in st.session_state:
+        st.session_state.editing = False
+
+        if not st.session_state.editing:
+            if st.button("Chỉnh sửa thông tin"):
+                st.session_state.editing = True
+
+        else:
+            with st.form("form_edit_doctor"):
+                ho_ten = st.text_input("Họ tên", value=info["HoTen"])
+                email = st.text_input("Email", value=info["Email"])
+                sdt = st.text_input("Số điện thoại", value=info["SDT"])
+                chuc_vu = st.text_input("Chức vụ", value=info["ChucVu"])
+                tuoi = st.number_input("Tuổi", value=info["Tuoi"] or 0, min_value=18, max_value=100)
+                khoa = st.text_input("Khoa", value=info["Khoa"] or "")
+                save_btn = st.form_submit_button("💾 Lưu")
+                cancel_btn = st.form_submit_button("❌ Hủy")
+    
+            if save_btn:
+                bs_id = info["BS.ID"]
+                pk_id = info["PK.ID"]
+    
+                try:
+                    # --- Lấy K.ID mới từ tên khoa ---
+                    conn_main = connect_to_db()
+                    cur_main = conn_main.cursor()
+                    cur_main.execute("SELECT [K.ID] FROM KHOA WHERE TenKhoa = ?", (khoa,))
+                    row = cur_main.fetchone()
+                    if row:
+                        new_k_id = row[0]
+                    else:
+                        st.error("❌ Không tìm thấy mã khoa (K.ID) cho tên khoa này!")
+                        conn_main.close()
+                        st.stop()
+    
+                    # --- Update site chủ ---
+                    cur_main.execute("""
+                           UPDATE BACSI
+                           SET HoTen=?, Email=?, SDT=?, ChucVu=?, Tuoi=?, Khoa=?, [K.ID]=?
+                           WHERE [BS.ID]=?
+                       """, (ho_ten, email, sdt, chuc_vu, tuoi, khoa, new_k_id, bs_id))
+                    conn_main.commit()
+                    conn_main.close()
+    
+                    # --- Update site con ---
+                    site_conns = {
+                        1: "DRIVER={ODBC Driver 17 for SQL Server};SERVER=LAPTOP-21LUI0VE\\MSQLSERVER1;DATABASE=DKLH;UID=saa;PWD=12",
+                        2: "DRIVER={ODBC Driver 17 for SQL Server};SERVER=LAPTOP-21LUI0VE\\MSQLSERVER2;DATABASE=DKLH;UID=saa;PWD=12",
+                        3: "DRIVER={ODBC Driver 17 for SQL Server};SERVER=LAPTOP-21LUI0VE\\MSQLSERVER3;DATABASE=DKLH;UID=saa;PWD=12",
+                    }
+                    conn_str = site_conns.get(pk_id)
+                    if conn_str:
+                        conn_branch = pyodbc.connect(conn_str)
+                        cur_branch = conn_branch.cursor()
+                        cur_branch.execute("""
+                               UPDATE BACSI
+                               SET HoTen=?, Email=?, SDT=?, ChucVu=?, Tuoi=?, Khoa=?, [K.ID]=?
+                               WHERE [BS.ID]=?
+                           """, (ho_ten, email, sdt, chuc_vu, tuoi, khoa, new_k_id, bs_id))
+                        conn_branch.commit()
+                        conn_branch.close()
+    
+                    # --- Xoá cache và load lại ---
+                    fetch_doctor_info.clear()
+                    st.session_state.doctor_info = fetch_doctor_info(email)
+    
+                    st.success(f"✅ Cập nhật thành công! (K.ID mới = {new_k_id})")
+                    st.session_state.editing = False
+                    # st.experimental_rerun()
+    
+                except Exception as e:
+                    st.error(f"❌ Lỗi khi cập nhật: {e}")
+    
+            elif cancel_btn:
+                st.session_state.editing = False
+
 elif menu == "Lịch làm việc":
-    st.title("📅 Lịch làm việc trong tháng")
+    st.title("Lịch làm việc trong tháng")
     # choose which BS.ID to use
     if app_role == "BACSI" and bs_id:
         the_bs_id = bs_id
@@ -331,95 +407,123 @@ elif menu == "Lịch làm việc":
 
     # Thêm / Hiển thị cuộc hẹn
     # Nut Thêm
-    if st.button("Thêm cuộc hẹn mới", key="btn_them"):
-        with st.form("form_them", clear_on_submit=True):
-            new_lh = st.number_input("LH.ID", min_value=1, step=1)
-            new_bn = st.number_input("BN.ID", min_value=1, step=1)
-            ho_ten = st.text_input("Họ tên bệnh nhân")
-            tuoi = st.number_input("Tuổi", min_value=0, step=1)
-            dia_chi = st.text_input("Địa chỉ")
-            ten_benh = st.text_input("Tên bệnh")
-            so_cccd = st.text_input("Số CCCD")
-            so_the = st.text_input("Số thẻ")
-            submit = st.form_submit_button("Lưu")
+    with st.form("form_them", clear_on_submit=True):
+        st.subheader("➕ Thêm cuộc hẹn mới")
+        # Lấy LH.ID tự sinh từ LH_SEQ
+        conn_seq = connect_to_db()
+        seq_cur = conn_seq.cursor()
+        seq_cur.execute("SELECT NEXT VALUE FOR LH_SEQ")
+        new_lh = seq_cur.fetchone()[0]
+        conn_seq.close()
 
-        if submit:
-            # determine pk and bs
-            pk_for_save = pk_id if pk_id is not None else 0
-            bs_for_save = the_bs_id
-            # site connections mapping - update hostnames if needed
-            site_conns = {
-                1: "DRIVER={ODBC Driver 17 for SQL Server};SERVER=LAPTOP-21LUI0VE\MSQLSERVER1;DATABASE=DKLH;UID=saa;PWD=12",
-                2: "DRIVER={ODBC Driver 17 for SQL Server};SERVER=LAPTOP-21LUI0VE\MSQLSERVER2;DATABASE=DKLH;UID=saa;PWD=12",
-                3: "DRIVER={ODBC Driver 17 for SQL Server};SERVER=LAPTOP-21LUI0VE\MSQLSERVER3;DATABASE=DKLH;UID=saa;PWD=12",
-            }
-            conn_str = site_conns.get(pk_for_save)
-            success_remote = False
-            success_master = False
-            try:
-                # 1) Lưu ở site con (nếu xác định được)
-                if conn_str:
-                    conn_c = pyodbc.connect(conn_str)
-                    cur_c = conn_c.cursor()
-                    cur_c.execute(
-                        "INSERT INTO BENHNHAN ([BN.ID], HoTen, Tuoi, DiaChi, TenBenh, SoCCCD, SoThe, rowguid) VALUES (?, ?, ?, ?, ?, ?, ?, NEWSEQUENTIALID())",
-                        (new_bn, ho_ten, tuoi, dia_chi, ten_benh, so_cccd, so_the)
-                    )
-                    cur_c.execute(
-                        "INSERT INTO LICHHEN ([LH.ID], [BN.ID], [BS.ID], ThoiGianHen, TrangThai, rowguid) VALUES (?, ?, ?, GETDATE(), 'Da len lich', NEWSEQUENTIALID())",
-                        (new_lh, new_bn, bs_for_save)
-                    )
-                    conn_c.commit()
-                    conn_c.close()
-                    success_remote = True
+        ho_ten = st.text_input("Họ tên bệnh nhân")
+        tuoi = st.number_input("Tuổi", min_value=0, step=1)
+        dia_chi = st.text_input("Địa chỉ")
+        ten_benh = st.text_input("Tên bệnh")
+        so_cccd = st.text_input("Số CCCD")
+        so_the = st.text_input("Số thẻ")
+        submit = st.form_submit_button("Lưu")
 
-                # 2) Lưu ở site chủ
-                conn = connect_to_db()
-                cur = conn.cursor()
-                cur.execute(
-                    "INSERT INTO BENHNHAN ([BN.ID], HoTen, Tuoi, DiaChi, TenBenh, SoCCCD, SoThe, rowguid) VALUES (?, ?, ?, ?, ?, ?, ?, NEWSEQUENTIALID())",
-                    (new_bn, ho_ten, tuoi, dia_chi, ten_benh, so_cccd, so_the)
-                )
-                cur.execute(
-                    "INSERT INTO LICHHEN ([LH.ID], [BN.ID], [BS.ID], ThoiGianHen, TrangThai, rowguid) VALUES (?, ?, ?, GETDATE(), 'Da len lich', NEWSEQUENTIALID())",
-                    (new_lh, new_bn, bs_for_save)
-                )
-                conn.commit()
-                conn.close()
-                success_master = True
+    if submit:
+        bs_id = info["BS.ID"]
+        k_id = info.get("K.ID")
+        pk_id = info["PK.ID"]
 
-                # Hiển thị kết quả
-                df_new = pd.DataFrame([{
-                    'LH.ID': new_lh,
-                    'BN.ID': new_bn,
-                    'ThoiGianHen': datetime.now(),
-                    'TrangThai': 'Da len lich',
-                    'PK.ID': pk_for_save
-                }])
-                st.markdown("#### 📋 Cuộc hẹn vừa tạo")
-                st.dataframe(df_new)
+        # 1) Sinh BN.ID mới trên site chủ
+        conn_master = connect_to_db()
+        cur_master = conn_master.cursor()
+        cur_master.execute("SELECT MAX([BN.ID]) FROM BENHNHAN")
+        max_bn = cur_master.fetchone()[0]
+        if max_bn is None:
+            max_bn = 0
+        new_bn = max_bn + 1
 
-                if success_remote and success_master:
-                    st.success("✅ Đã lưu thành công (site con + site chủ)")
-                elif success_master:
-                    st.warning("⚠️ Chỉ lưu được trên site chủ (site con không xác định hoặc lỗi)")
-                else:
-                    st.error("❌ Lưu thất bại")
+        # 2) Insert BN vào site chủ
+        cur_master.execute(
+            "INSERT INTO BENHNHAN ([BN.ID],[BS.ID],[K.ID],[PK.ID],HoTen,Tuoi,DiaChi,TenBenh,SoCCCD,SoThe) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (new_bn, bs_id, k_id, pk_id, ho_ten, tuoi, dia_chi, ten_benh, so_cccd, so_the)
+        )
+        conn_master.commit()
+        conn_master.close()
 
-                # cập nhật danh sách
-                st.session_state.df_appt = fetch_appointments(bs_for_save)
-                st.session_state.show_appt = True
+        # Chuỗi kết nối site con
+        site_conns = {
+            1: "DRIVER={ODBC Driver 17 for SQL Server};SERVER=LAPTOP-21LUI0VE\MSQLSERVER1;DATABASE=DKLH;UID=saa;PWD=12",
+            2: "DRIVER={ODBC Driver 17 for SQL Server};SERVER=LAPTOP-21LUI0VE\MSQLSERVER2;DATABASE=DKLH;UID=saa;PWD=12",
+            3: "DRIVER={ODBC Driver 17 for SQL Server};SERVER=LAPTOP-21LUI0VE\MSQLSERVER3;DATABASE=DKLH;UID=saa;PWD=12",
+        }
+        conn_str = site_conns.get(pk_id)
+        if not conn_str:
+            st.error(f"Không xác định được connection cho PK={pk_id}")
+            st.stop()
 
-            except Exception as e:
-                st.error(f"Lỗi khi thêm dữ liệu: {e}")
+        try:
+            # 3) Insert BN vào site con nếu chưa có
+            conn_c = pyodbc.connect(conn_str)
+            cur_c = conn_c.cursor()
+
+            cur_c.execute(
+                "IF NOT EXISTS (SELECT 1 FROM BENHNHAN WHERE [BN.ID]=?) "
+                "BEGIN "
+                "  SET IDENTITY_INSERT BENHNHAN ON; "
+                "  INSERT INTO BENHNHAN ([BN.ID],[BS.ID],[K.ID],[PK.ID],HoTen,Tuoi,DiaChi,TenBenh,SoCCCD,SoThe) "
+                "  VALUES (?,?,?,?,?,?,?,?,?,?); "
+                "  SET IDENTITY_INSERT BENHNHAN OFF; "
+                "END;",
+                (new_bn, new_bn, bs_id, k_id, pk_id, ho_ten, tuoi, dia_chi, ten_benh, so_cccd, so_the)
+            )
+
+            # 4) Insert lịch hẹn site con
+            cur_c.execute(
+                "INSERT INTO LICHHEN ([LH.ID],[BN.ID],[BS.ID],ThoiGianHen,TrangThai) "
+                "VALUES (?,?,?,GETDATE(),'Da len lich')",
+                (new_lh, new_bn, bs_id)
+            )
+            conn_c.commit()
+            conn_c.close()
+
+            # 5) Insert lịch hẹn site chủ
+            conn_master = connect_to_db()
+            cur_master = conn_master.cursor()
+            cur_master.execute(
+                "INSERT INTO LICHHEN ([LH.ID],[BN.ID],[BS.ID],ThoiGianHen,TrangThai) "
+                "VALUES (?,?,?,GETDATE(),'Da len lich')",
+                (new_lh, new_bn, bs_id)
+            )
+            conn_master.commit()
+            conn_master.close()
+
+            # 6) Hiển thị
+            now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            df_new = pd.DataFrame([{
+                "Ma LH": new_lh,
+                "Ma BN": new_bn,
+                "BS.ID": bs_id,
+                "K.ID": k_id,
+                "PK.ID": pk_id,
+                "Thoi gian hen": now_str,
+                "Trang thai": "Da len lich"
+            }])
+            st.markdown("#### 📋 Cuộc hẹn vừa tạo")
+            st.dataframe(df_new, use_container_width=True)
+            st.session_state.show_appt = True
+            st.session_state.df_appt = (
+                st.session_state.df_appt.append(df_new, ignore_index=True)
+                if "df_appt" in st.session_state else df_new
+            )
+
+        except Exception as e:
+            st.error(f"Lỗi khi thêm dữ liệu: {e}")
 
     # Hiển thị danh sách cuộc hẹn
     if "show_appt" not in st.session_state:
         st.session_state.show_appt = False
 
     if st.button("Hiển thị danh sách cuộc hẹn"):
-        st.session_state.df_appt = fetch_appointments(the_bs_id)
+        df = fetch_appointments(bs_id)
         st.session_state.show_appt = True
+        st.session_state.df_appt = df
 
     if st.session_state.show_appt:
         df_appt = st.session_state.df_appt
@@ -448,53 +552,71 @@ elif menu == "Lịch làm việc":
 
             with c2:
                 if st.button("Xóa", key="btn_xoa"):
-                    pk_for_selected = int(df_appt.loc[df_appt["Ma LH"] == selected, "PK"].iloc[0])
-                    site_map = {1: "LINK10", 2: "LINK20", 3: "LINK30"}
-                    linked_srv = site_map.get(pk_for_selected)
-                    # Try direct remote connection first
+                    # 1) xác định PK
+                    pk_id = int(df_appt.loc[df_appt["Ma LH"] == selected, "PK"].iloc[0])
+
+                    # 2) ket noi truc tiep toi site con
                     site_conns = {
                         1: "DRIVER={ODBC Driver 17 for SQL Server};SERVER=LAPTOP-21LUI0VE\MSQLSERVER1;DATABASE=DKLH;UID=saa;PWD=12",
                         2: "DRIVER={ODBC Driver 17 for SQL Server};SERVER=LAPTOP-21LUI0VE\MSQLSERVER2;DATABASE=DKLH;UID=saa;PWD=12",
                         3: "DRIVER={ODBC Driver 17 for SQL Server};SERVER=LAPTOP-21LUI0VE\MSQLSERVER3;DATABASE=DKLH;UID=saa;PWD=12",
                     }
-                    conn_str = site_conns.get(pk_for_selected)
+                    conn_str = site_conns.get(pk_id)
+                    if not conn_str:
+                        st.error(f"Không xác định được connection cho PK={pk_id}")
+                        st.stop()
+
+                    # 3) xóa tren site con
                     try:
-                        if conn_str:
-                            conn_remote = pyodbc.connect(conn_str, timeout=5)
-                            cur_remote = conn_remote.cursor()
-                            cur_remote.execute("DELETE FROM LICHHEN WHERE [LH.ID] = ?", (selected,))
-                            conn_remote.commit()
-                            conn_remote.close()
-                            st.success(f"Đã xóa LH.ID={selected} ở site con PK={pk_for_selected}")
-                        else:
-                            st.warning("Không xác định được connection cho site con; sẽ thử xóa qua linked server nếu có.")
-                            if linked_srv:
-                                conn = connect_to_db(); cur = conn.cursor()
-                                cur.execute(f"EXEC('DELETE FROM DKLH.dbo.LICHHEN WHERE [LH.ID] = {selected}') AT {linked_srv}")
-                                # consume result sets
-                                while cur.nextset():
-                                    pass
-                                conn.commit(); conn.close()
-                                st.success(f"Đã xóa LH.ID={selected} qua linked server {linked_srv}")
+                        conn_remote = pyodbc.connect(conn_str)
+                        cur_remote = conn_remote.cursor()
+                        cur_remote.execute("DELETE FROM LICHHEN WHERE [LH.ID] = ?", (selected,))
+                        conn_remote.commit()
+                        conn_remote.close()
+                        st.success(f"Đã xóa LH.ID={selected} ở site con PK={pk_id}")
                     except Exception as e:
                         st.error(f"Lỗi khi xóa ở site con: {e}")
+                        st.stop()
 
-                    # xóa ở site chủ
-                    try:
-                        conn = connect_to_db(); cur = conn.cursor()
-                        cur.execute("DELETE FROM LICHHEN WHERE [LH.ID] = ?", (selected,))
-                        conn.commit(); conn.close()
-                        st.success(f"Đã xóa LH.ID={selected} ở site chủ")
-                        st.session_state.df_appt = df_appt[df_appt["Ma LH"] != selected].reset_index(drop=True)
-                        if st.session_state.df_appt.empty:
-                            st.session_state.show_appt = False
-                    except Exception as e:
-                        st.error(f"Lỗi khi xóa ở site chủ: {e}")
+                    # 4) xóa ở site chủ
+                    conn = connect_to_db()
+                    cur = conn.cursor()
+                    cur.execute("DELETE FROM LICHHEN WHERE [LH.ID] = ?", (selected,))
+                    conn.commit()
+                    conn.close()
+                    st.success(f"Đã xóa LH.ID={selected} ở site chủ")
+
+                    # 4) cập nhật lại giao diện
+                    st.session_state.df_appt = df_appt[df_appt["Ma LH"] != selected].reset_index(drop=True)
+                    if st.session_state.df_appt.empty:
+                        st.session_state.show_appt = False
 
             with c3:
                 if st.button("Sửa thông tin", key="btn_sua"):
-                    st.info("Chức năng sửa - mở form cập nhật (bạn có thể triển khai tiếp)")
+                    bn_id = int(df_appt.loc[df_appt["Ma LH"] == selected, "Ma BN"].iloc[0])
+                    pat = fetch_patient(bn_id)
+                    if pat:
+                        with st.form("form_sua"):
+                            ho_ten = st.text_input("Họ tên", value=pat[0])
+                            tuoi = st.number_input("Tuổi", value=pat[1], min_value=0)
+                            dia_chi = st.text_input("Địa chỉ", value=pat[2])
+                            ten_benh = st.text_input("Tên bệnh", value=pat[3])
+                            so_cccd = st.text_input("Số CCCD", value=pat[4])
+                            so_the = st.text_input("Số thẻ", value=pat[5])
+                            submit = st.form_submit_button("Cập nhật")
 
+                        if submit:
+                            conn = connect_to_db();
+                            cur = conn.cursor()
+                            cur.execute("""
+                                    UPDATE BENHNHAN SET HoTen=?, Tuoi=?, DiaChi=?, TenBenh=?, SoCCCD=?, SoThe=?
+                                    WHERE [BN.ID] = ?
+                                """, (ho_ten, tuoi, dia_chi, ten_benh, so_cccd, so_the, bn_id))
+                            conn.commit();
+                            conn.close()
+                            st.success("Đã cập nhật thông tin bệnh nhân thành công!")
+                    else:
+                        st.error("Không tìm thấy bệnh nhân.")
 
 elif menu == "Xem danh sách bác sĩ":
     st.title("📋 Danh sách bác sĩ")
